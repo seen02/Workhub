@@ -58,6 +58,24 @@ files += ['shared/types.ts', 'shared/constants.ts', 'server/routes/api/teams/sch
           'app/components/DailyReportSettings.tsx', 'app/scenes/Settings/Details.tsx',
           'app/menus/DocumentMenu.tsx']
 files += ['app/scenes/Settings/Profile.tsx', 'shared/utils/authentik.ts', 'shared/utils/authentik.test.ts']
+files += ['app/scenes/Home.tsx', 'app/scenes/Home/SharingOverview.tsx',
+          'server/commands/sharingOverview.ts', 'server/routes/api/documents/index.ts',
+          'server/routes/api/sharingOverview.ts', 'server/routes/api/sharingOverview.test.ts',
+          'shared/types/sharingOverview.ts', 'shared/i18n/locales/ko_KR/translation.json']
+files += ['app/scenes/CollectionPermissions.tsx']
+files += ['app/hooks/useDocumentActiveModels.ts', 'app/utils/ApiClient.ts']
+files += [
+          'app/components/Collection/CollectionEdit.tsx',
+          'app/components/Icons/CollectionIcon.tsx',
+          'app/components/Sharing/Collection/AccessControlList.tsx',
+          'app/components/Sharing/Collection/SharePopover.tsx',
+          'server/models/Share.ts',
+          'server/policies/collection.ts',
+          'server/policies/document.ts',
+          'server/policies/share.ts',
+          'server/routes/api/shares/shares.ts',
+]
+
 patch=[]
 with tarfile.open(root/'upstream.tar.gz') as archive:
     for name in files:
