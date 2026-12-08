@@ -13,7 +13,7 @@ import { OverflowMenuButton } from "~/components/Menu/OverflowMenuButton";
 import { toMenuItems, toMobileMenuItems } from "~/components/Menu/transformer";
 import Switch from "~/components/Switch";
 import { DailyReportDocumentSetting } from "~/components/DailyReportSettings";
-import { actionToMenuItem } from "~/actions";
+import { actionToMenuItem, createRootMenuAction } from "~/actions";
 import { changeHeadingPrefix } from "~/actions/definitions/documents";
 import useActionContext, {
   ActionContextProvider,
@@ -27,9 +27,12 @@ import useStores from "~/hooks/useStores";
 import { MenuSeparator } from "~/components/primitives/components/Menu";
 import { useDocumentMenuAction } from "~/hooks/useDocumentMenuAction";
 
-type Props = {
-  /** Document for which the menu is to be shown */
-  document: Document;
+type Props = (
+  | { document: Document; documentId?: never }
+  | { document?: never; documentId: string }
+) & {
+  /** Accessible label for a menu in a list or table. */
+  ariaLabel?: string;
   /** Alignment w.r.t trigger - defaults to start */
   align?: "start" | "end";
   /** Trigger's variant - renders nude variant if unset */
@@ -50,8 +53,12 @@ type Props = {
   onClose?: () => void;
 };
 
+const loadingActions = createRootMenuAction([]);
+
 function DocumentMenu({
-  document,
+  document: suppliedDocument,
+  documentId,
+  ariaLabel,
   align,
   neutral,
   showToggleEmbeds,
@@ -65,17 +72,21 @@ function DocumentMenu({
   const { t } = useTranslation();
   const user = useCurrentUser();
   const isMobile = useMobile();
+  const { documents, subscriptions, pins } = useStores();
+  const id = suppliedDocument ? suppliedDocument.id : documentId;
+  const { data, loading, error, request } = useRequest(() =>
+    documents.fetch(id, { force: true })
+  );
+  const document = suppliedDocument ?? data;
+  const waitingForDocument = !suppliedDocument && (!data || loading || !!error);
   const can = usePolicy(document);
-
-  const { subscriptions, pins } = useStores();
   const activeModels = useDocumentActiveModels(document);
 
-  const {
-    loading: auxDataLoading,
-    loaded: auxDataLoaded,
-    request: auxDataRequest,
-  } = useRequest(() =>
-    Promise.all([
+  const fetchAuxData = React.useCallback(async () => {
+    if (!document) {
+      return;
+    }
+    await Promise.all([
       subscriptions.fetchOne({
         documentId: document.id,
         event: SubscriptionType.Document,
@@ -90,22 +101,41 @@ function DocumentMenu({
         documentId: document.id,
         collectionId: document.collectionId ?? null,
       }),
-    ])
-  );
+    ]);
+  }, [document, pins, subscriptions]);
+  const {
+    loading: auxDataLoading,
+    loaded: auxDataLoaded,
+    request: auxDataRequest,
+  } = useRequest(fetchAuxData);
 
   const handlePointerEnter = React.useCallback(() => {
-    if (!auxDataLoading && !auxDataLoaded) {
+    if (document && !auxDataLoading && !auxDataLoaded) {
       void auxDataRequest();
       void document.loadRelations();
     }
   }, [auxDataLoading, auxDataLoaded, auxDataRequest, document]);
 
+  React.useEffect(() => {
+    if (!suppliedDocument && document) {
+      void auxDataRequest();
+      void document.loadRelations();
+    }
+  }, [auxDataRequest, document, suppliedDocument]);
+
+  const handleOpen = React.useCallback(() => {
+    onOpen?.();
+    if (!suppliedDocument) {
+      void request();
+    }
+  }, [onOpen, request, suppliedDocument]);
+
   const handleEmbedsToggle = React.useCallback(
     (checked: boolean) => {
       if (checked) {
-        document.enableEmbeds();
+        document?.enableEmbeds();
       } else {
-        document.disableEmbeds();
+        document?.disableEmbeds();
       }
     },
     [document]
@@ -113,6 +143,9 @@ function DocumentMenu({
 
   const handleFullWidthToggle = React.useCallback(
     (checked: boolean) => {
+      if (!document) {
+        return;
+      }
       user.setPreference(UserPreference.FullWidthDocuments, checked);
       void user.save();
       document.fullWidth = checked;
@@ -123,22 +156,24 @@ function DocumentMenu({
 
   const handleInsightsToggle = React.useCallback(
     (checked: boolean) => {
-      void document.save({ insightsEnabled: checked });
+      void document?.save({ insightsEnabled: checked });
     },
     [document]
   );
 
   const rootAction = useDocumentMenuAction({
-    documentId: document.id,
+    documentId: id,
     isViewing: showDisplayOptions,
     onFindAndReplace,
     onRename,
     onSelectTemplate,
   });
 
-  const { embedsDisabled, fullWidth, insightsEnabled } = document;
+  const embedsDisabled = document?.embedsDisabled;
+  const fullWidth = document?.fullWidth;
+  const insightsEnabled = document?.insightsEnabled;
   const toggleSwitches = React.useMemo<React.ReactNode>(() => {
-    if (!can.update || !(showDisplayOptions || showToggleEmbeds)) {
+    if (!document || !can.update || !(showDisplayOptions || showToggleEmbeds)) {
       return;
     }
 
@@ -159,7 +194,7 @@ function DocumentMenu({
                 height={14}
                 label={t("Enable viewer insights")}
                 labelPosition="left"
-                checked={insightsEnabled}
+                checked={!!insightsEnabled}
                 onChange={handleInsightsToggle}
               />
             </Style>
@@ -183,7 +218,7 @@ function DocumentMenu({
                 height={14}
                 label={t("Full width")}
                 labelPosition="left"
-                checked={fullWidth}
+                checked={!!fullWidth}
                 onChange={handleFullWidthToggle}
               />
             </Style>
@@ -207,15 +242,32 @@ function DocumentMenu({
     handleInsightsToggle,
   ]);
 
+  const menuBody = waitingForDocument ? (
+    <Style>
+      {error && !loading ? (
+        <span role="alert">
+          {t("Something went wrong")}{" "}
+          <button type="button" onClick={request}>
+            {t("Click to retry")}
+          </button>
+        </span>
+      ) : (
+        <span role="status">{t("Loading")}</span>
+      )}
+    </Style>
+  ) : (
+    toggleSwitches
+  );
+
   return (
     <ActionContextProvider value={{ activeModels }}>
       <DropdownMenu
-        action={rootAction}
+        action={waitingForDocument ? loadingActions : rootAction}
         align={align}
-        onOpen={onOpen}
+        onOpen={handleOpen}
         onClose={onClose}
-        ariaLabel={t("Document options")}
-        append={toggleSwitches}
+        ariaLabel={ariaLabel ?? t("Document options")}
+        append={menuBody}
       >
         <OverflowMenuButton
           neutral={neutral}
