@@ -76,6 +76,17 @@ files += [
           'server/routes/api/shares/shares.ts',
 ]
 
+files += [
+          'app/components/WorkhubRecurring/RelativeTaskDate.tsx',
+          'app/components/WorkhubRecurring/dates.test.ts',
+          'app/components/WorkhubRecurring/dates.ts',
+          'app/components/WorkhubRecurring/index.tsx',
+          'app/stores/WorkhubRecurringStore.test.ts',
+          'app/stores/WorkhubRecurringStore.ts',
+          'server/routes/api/workhubRecurring.test.ts',
+          'server/routes/api/workhubRecurring.ts',
+]
+
 patch=[]
 with tarfile.open(root/'upstream.tar.gz') as archive:
     for name in files:
