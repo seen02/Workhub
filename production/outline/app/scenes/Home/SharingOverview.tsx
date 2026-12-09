@@ -58,12 +58,13 @@ const roles: SharingRole[] = ["manage", "edit", "view"];
 const documentColumns = [30, 20, 20, 10, 10, 10];
 const permissionDocumentColumns = [27, 11, 18, 19, 8, 8, 9];
 const creatorLabel = korean["Creator"];
+const documentOnlyLabel = "문서 권한만 표시";
 const permissionReadOnlyLabel = "권한 조회 전용";
 const documentCellPadding = 8;
 const documentActionWidth = 44;
 const compactPermissionLayout = "(max-width: 730px)";
 const SharingRefreshContext = createContext(0);
-const collectionMutationPaths = new Set([
+const sharingMutationPaths = new Set([
   "/collections.create",
   "/collections.update",
   "/collections.archive",
@@ -73,10 +74,7 @@ const collectionMutationPaths = new Set([
   "/collections.remove_user",
   "/collections.add_group",
   "/collections.remove_group",
-]);
 
-const sharingMutationPaths = new Set([
-  ...collectionMutationPaths,
   "/documents.create",
   "/documents.update",
   "/documents.duplicate",
@@ -158,7 +156,7 @@ export function CollectionPermissionsOverview({
     let refreshCollectionScope = false;
     const unsubscribe = client.subscribeToSuccessfulPosts((path) => {
       if (sharingMutationPaths.has(path)) {
-        refreshCollectionScope ||= collectionMutationPaths.has(path);
+        refreshCollectionScope ||= !path.startsWith("/shares.");
         clearTimeout(timeout);
         timeout = setTimeout(() => {
           setRefresh((value) => value + 1);
@@ -182,6 +180,9 @@ export function CollectionPermissionsOverview({
         <Summary>
           <SummaryHeader>
             {collectionPicker}
+            {collection && !collection.canInspectPermissions && (
+              <Secondary>{documentOnlyLabel}</Secondary>
+            )}
             {collection?.permissionReadOnly && (
               <Secondary>{permissionReadOnlyLabel}</Secondary>
             )}
@@ -196,7 +197,7 @@ export function CollectionPermissionsOverview({
       <SharingRefreshContext.Provider value={refresh}>
         <PermissionScope
           key={collection?.id ?? "all"}
-          collectionId={collection?.id}
+          collection={collection}
           collections={collections}
         />
       </SharingRefreshContext.Provider>
@@ -221,12 +222,13 @@ function useSharingRequest<T>(fetch: () => Promise<T>) {
 }
 
 function PermissionScope({
-  collectionId,
+  collection,
   collections,
 }: {
-  collectionId?: string;
+  collection?: SharingCollection;
   collections: SharingCollection[];
 }) {
+  const collectionId = collection?.id;
   const fetchTotals = useCallback(
     () =>
       client.post<{ data: SharingDocumentTotals }>("/documents.sharingTotals", {
@@ -266,11 +268,11 @@ function PermissionScope({
           </>
         )}
       </OverviewSection>
-      {collectionId && (
+      {collection?.canInspectPermissions && (
         <OverviewSection aria-label="컬렉션 권한">
           <SectionHeading>컬렉션 권한</SectionHeading>
           <Summary>
-            <CollectionSummary collectionId={collectionId} />
+            <CollectionSummary collectionId={collection.id} />
           </Summary>
         </OverviewSection>
       )}
@@ -341,10 +343,12 @@ function GroupedCollectionPermissions({
     Record<string, Partial<Record<CollectionSection, CollectionSectionRequest>>>
   >({});
   const visibleCollections = collections.slice(0, visibleCount);
-  const visibleRequests = visibleCollections.flatMap(({ id }) => [
-    requests[id]?.summary,
-    requests[id]?.documents,
-  ]);
+  const visibleRequests = visibleCollections.flatMap(
+    ({ id, canInspectPermissions }) => [
+      ...(canInspectPermissions ? [requests[id]?.summary] : []),
+      requests[id]?.documents,
+    ]
+  );
   const loading = visibleRequests.some(
     (request) => !request || request.status === "loading"
   );
@@ -389,17 +393,22 @@ function GroupedCollectionPermissions({
                     <CollectionIcon collection={collection} size={18} />
                     <span>
                       {collection.name}
+                      {!collection.canInspectPermissions && (
+                        <Secondary>{documentOnlyLabel}</Secondary>
+                      )}
                       {collection.permissionReadOnly && (
                         <Secondary>{permissionReadOnlyLabel}</Secondary>
                       )}
                     </span>
                   </GroupedCollectionTitle>
                 </GroupedCollectionHeading>
-                <CollectionSummary
-                  collectionId={collection.id}
-                  alignWithDocuments
-                  onRequestStatus={reportRequest}
-                />
+                {collection.canInspectPermissions && (
+                  <CollectionSummary
+                    collectionId={collection.id}
+                    alignWithDocuments
+                    onRequestStatus={reportRequest}
+                  />
+                )}
               </GroupedCollectionOverview>
               <GroupDocuments>
                 <SharingRows

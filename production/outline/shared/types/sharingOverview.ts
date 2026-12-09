@@ -34,6 +34,7 @@ export interface SharingCollection {
   color: string | null;
   isPrivate: boolean;
   canOpen: boolean;
+  canInspectPermissions: boolean;
   permissionReadOnly: boolean;
 }
 

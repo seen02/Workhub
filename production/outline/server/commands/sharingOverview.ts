@@ -1,4 +1,4 @@
-import { Op } from "sequelize";
+import { Op, type WhereOptions } from "sequelize";
 import type {
   SharingCollection,
   SharingOverviewMember,
@@ -12,7 +12,7 @@ import type {
 import { individualSharingScope } from "@shared/types/sharingOverview";
 import { CollectionPermission, DocumentPermission } from "@shared/types";
 import type { NavigationNode } from "@shared/types";
-import { NotFoundError } from "@server/errors";
+import { AuthorizationError, NotFoundError } from "@server/errors";
 import { Collection, Document, Share, User } from "@server/models";
 import type { GroupMembership, UserMembership } from "@server/models";
 import { authorize, can } from "@server/policies";
@@ -60,7 +60,21 @@ const isWebPublished = (state?: WebPublication) =>
  * @returns the IDs and display metadata of eligible collections.
  */
 export async function getCollectionSharingScope(actor: User) {
-  const collections = await loadManagedCollections(actor);
+  const visibleCollections = await loadSharingCollections(actor);
+  const documentOnlyIds = visibleCollections
+    .filter((collection) => !canInspectCollection(actor, collection))
+    .map(({ id }) => id);
+  const documentOnlyRows = documentOnlyIds.length
+    ? await loadManagedDocuments(actor, [], { collectionId: documentOnlyIds })
+    : [];
+  const collectionsWithDocuments = new Set(
+    documentOnlyRows.map(({ collectionId }) => collectionId)
+  );
+  const collections = visibleCollections.filter(
+    (collection) =>
+      canInspectCollection(actor, collection) ||
+      collectionsWithDocuments.has(collection.id)
+  );
   return {
     data: collections.map(({ id }) => id),
     collections: collections.map(
@@ -72,6 +86,7 @@ export async function getCollectionSharingScope(actor: User) {
         color: collection.color ?? null,
         isPrivate: collection.isPrivate,
         canOpen: !!can(actor, "readDocument", collection),
+        canInspectPermissions: canInspectCollection(actor, collection),
         permissionReadOnly:
           actor.isAdmin && !can(actor, "manageUsers", collection),
       })
@@ -91,15 +106,15 @@ export async function getDocumentSharingTotals(
   collectionId?: string
 ): Promise<SharingDocumentTotals> {
   const collection = collectionId
-    ? await loadManagedCollection(actor, collectionId, true)
+    ? await loadSharingCollection(actor, collectionId, true)
     : null;
-  const managedCollections = collection
+  const collections = collection
     ? [collection]
-    : await loadManagedCollections(actor);
-  const documents = await loadManagedDocuments(actor, managedCollections, {
-    collectionId: collection?.id,
-  });
-  const managedIds = new Set(managedCollections.map(({ id }) => id));
+    : await loadSharingCollections(actor);
+  const documents = collection
+    ? await loadCollectionDocuments(actor, collection)
+    : await loadManagedDocuments(actor, collections);
+  const visibleIds = new Set(collections.map(({ id }) => id));
   const totals: SharingDocumentTotals = {
     published: 0,
     manage: 0,
@@ -107,7 +122,7 @@ export async function getDocumentSharingTotals(
     view: 0,
     hasIndividualDocuments:
       !collection &&
-      documents.some(({ collectionId: id }) => !managedIds.has(id ?? "")),
+      documents.some(({ collectionId: id }) => !visibleIds.has(id ?? "")),
   };
   const inspectable = actor.isAdmin
     ? documents
@@ -156,7 +171,7 @@ export async function listSharingOverview(
   const individual = collectionId === individualSharingScope;
   const collection =
     collectionId && !individual
-      ? await loadManagedCollection(actor, collectionId, true)
+      ? await loadSharingCollection(actor, collectionId, true)
       : null;
   const pageInDatabase = !collectionId && publication === "all";
   const createdWhere = collectionId
@@ -179,11 +194,9 @@ export async function listSharingOverview(
         ],
         ...(pageInDatabase ? { offset, limit: limit + 1 } : {}),
       })
-    : await loadManagedDocuments(
-        actor,
-        collection ? [collection] : await loadManagedCollections(actor),
-        { collectionId: collection?.id, individual }
-      );
+    : collection
+      ? await loadCollectionDocuments(actor, collection)
+      : await loadIndividualDocuments(actor);
   const tree = collection
     ? collectionDocumentOrder(collection, candidates)
     : undefined;
@@ -296,10 +309,10 @@ export async function listSharingMembers(
   const individual = collectionId === individualSharingScope;
   const collection =
     collectionId && !individual
-      ? await loadManagedCollection(actor, collectionId)
+      ? await loadSharingCollection(actor, collectionId)
       : null;
   const excludedIds = individual
-    ? (await loadManagedCollections(actor)).map(({ id }) => id)
+    ? (await loadSharingCollections(actor)).map(({ id }) => id)
     : [];
   const document = await Document.scope([
     "withoutContent",
@@ -399,7 +412,23 @@ export async function listCollectionSharingMembers(
   return { data: members, total: counts[page.role] };
 }
 
-async function loadManagedCollection(
+async function loadManagedCollection(actor: User, id: string) {
+  const collection = await loadSharingCollection(actor, id);
+  if (!canInspectCollection(actor, collection)) {
+    throw AuthorizationError();
+  }
+  return collection;
+}
+
+function canInspectCollection(actor: User, collection: Collection) {
+  return (
+    actor.isAdmin ||
+    actor.id === collection.createdById ||
+    !!can(actor, "manageUsers", collection)
+  );
+}
+
+async function loadSharingCollection(
   actor: User,
   id: string,
   includeDocumentStructure = false
@@ -415,14 +444,11 @@ async function loadManagedCollection(
   authorize(actor, "read", collection);
   if (!actor.isAdmin) {
     authorize(actor, "readDocument", collection);
-    if (actor.id !== collection.createdById) {
-      authorize(actor, "manageUsers", collection);
-    }
   }
   return collection;
 }
 
-async function loadManagedCollections(actor: User) {
+async function loadSharingCollections(actor: User) {
   authorize(actor, "listUsers", actor.team);
   const collections = await Collection.scope([
     "defaultScope",
@@ -440,29 +466,44 @@ async function loadManagedCollections(actor: User) {
   }
   return collections.filter(
     (collection) =>
-      can(actor, "read", collection) &&
-      can(actor, "readDocument", collection) &&
-      (actor.id === collection.createdById ||
-        can(actor, "manageUsers", collection))
+      can(actor, "read", collection) && can(actor, "readDocument", collection)
+  );
+}
+
+async function loadCollectionDocuments(actor: User, collection: Collection) {
+  const documents = await loadManagedDocuments(actor, [collection], {
+    collectionId: collection.id,
+  });
+  if (!documents.length && !canInspectCollection(actor, collection)) {
+    throw AuthorizationError();
+  }
+  return documents;
+}
+
+async function loadIndividualDocuments(actor: User) {
+  const visibleIds = (await loadSharingCollections(actor)).map(({ id }) => id);
+  return loadManagedDocuments(
+    actor,
+    [],
+    visibleIds.length
+      ? {
+          [Op.or]: [
+            { collectionId: null },
+            { collectionId: { [Op.notIn]: visibleIds } },
+          ],
+        }
+      : {}
   );
 }
 
 async function loadManagedDocuments(
   actor: User,
-  managedCollections: Collection[],
-  { collectionId, individual }: { collectionId?: string; individual?: boolean }
+  collections: Collection[],
+  scope: WhereOptions<Document> = {}
 ) {
-  const ids = managedCollections.map(({ id }) => id);
-  const scope = collectionId
-    ? { collectionId }
-    : individual && ids.length
-      ? {
-          [Op.or]: [
-            { collectionId: null },
-            { collectionId: { [Op.notIn]: ids } },
-          ],
-        }
-      : {};
+  const managedIds = collections
+    .filter((collection) => canInspectCollection(actor, collection))
+    .map(({ id }) => id);
   const access = actor.isAdmin
     ? {}
     : {
@@ -473,7 +514,7 @@ async function loadManagedDocuments(
               skipCache: true,
             }),
           },
-          { collectionId: individual ? [] : ids },
+          { collectionId: managedIds },
         ],
       };
   const documents = await Document.scope([

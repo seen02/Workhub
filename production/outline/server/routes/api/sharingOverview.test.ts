@@ -213,7 +213,7 @@ it("restricts collection endpoints to creators and managers and excludes drafts"
   expect(mismatched.status).toBe(404);
 });
 
-it("counts eligible documents across every page, including individually managed documents", async () => {
+it("counts eligible documents across every page, including documents in collections the user does not manage", async () => {
   const team = await buildTeam({ sharing: true });
   const actor = await buildUser({ teamId: team.id });
   const other = await buildUser({ teamId: team.id });
@@ -234,6 +234,12 @@ it("counts eligible documents across every page, including individually managed 
     userId: actor.id,
     createdById: other.id,
     permission: CollectionPermission.Admin,
+  });
+  await UserMembership.create({
+    collectionId: otherCollection.id,
+    userId: actor.id,
+    createdById: other.id,
+    permission: CollectionPermission.ReadWrite,
   });
   const parent = await buildDocument({
     teamId: team.id,
@@ -271,6 +277,7 @@ it("counts eligible documents across every page, including individually managed 
     teamId: team.id,
     userId: actor.id,
     collectionId: otherCollection.id,
+    parentDocumentId: editOnly.id,
   });
   for (const [document, permission] of [
     [delegated, DocumentPermission.Admin],
@@ -287,7 +294,23 @@ it("counts eligible documents across every page, including individually managed 
   const scope = await server.post("/api/collections.sharingScope", actor, {
     body: {},
   });
-  expect((await scope.json()).data).toEqual([managed.id]);
+  expect(await scope.json()).toMatchObject({
+    data: expect.arrayContaining([managed.id, otherCollection.id]),
+    collections: expect.arrayContaining([
+      expect.objectContaining({ id: managed.id, canInspectPermissions: true }),
+      expect.objectContaining({
+        id: otherCollection.id,
+        canInspectPermissions: false,
+        canOpen: true,
+      }),
+    ]),
+  });
+  const deniedSummary = await server.post(
+    "/api/collections.sharingOverview",
+    actor,
+    { body: { id: otherCollection.id } }
+  );
+  expect(deniedSummary.status).toBe(403);
   const summary = await server.post("/api/collections.sharingOverview", actor, {
     body: { id: managed.id },
   });
@@ -328,11 +351,28 @@ it("counts eligible documents across every page, including individually managed 
   });
   expect((await all.json()).data).toEqual({
     published: 2,
-    manage: 3,
-    edit: 1,
-    view: 2,
-    hasIndividualDocuments: true,
+    manage: 4,
+    edit: 2,
+    view: 3,
+    hasIndividualDocuments: false,
   });
+  const grouped = await server.post("/api/documents.sharingOverview", actor, {
+    body: { collectionId: otherCollection.id },
+  });
+  expect(grouped.status).toBe(200);
+  const { data: groupedRows } = await grouped.json();
+  expect(groupedRows).toHaveLength(2);
+  expect(groupedRows).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: created.id,
+        creatorName: actor.name,
+        collectionName: otherCollection.name,
+        counts: { manage: 1, edit: 1, view: 1 },
+      }),
+      expect.objectContaining({ id: delegated.id, creatorName: other.name }),
+    ])
+  );
   const individual = await server.post(
     "/api/documents.sharingOverview",
     actor,
@@ -340,25 +380,26 @@ it("counts eligible documents across every page, including individually managed 
       body: { collectionId: individualSharingScope },
     }
   );
-  const { data: individualRows } = await individual.json();
-  expect(individualRows).toHaveLength(2);
-  expect(individualRows).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        id: created.id,
-        creatorName: actor.name,
-        counts: null,
-      }),
-      expect.objectContaining({ id: delegated.id, creatorName: other.name }),
-    ])
+  expect(await individual.json()).toMatchObject({ data: [] });
+  const scopedTotals = await server.post(
+    "/api/documents.sharingTotals",
+    actor,
+    {
+      body: { collectionId: otherCollection.id },
+    }
   );
+  expect((await scopedTotals.json()).data).toMatchObject({
+    manage: 2,
+    edit: 1,
+  });
+
   const deniedRoster = await server.post(
     "/api/documents.sharingMembers",
     actor,
     {
       body: {
         id: editOnly.id,
-        collectionId: individualSharingScope,
+        collectionId: otherCollection.id,
         role: "manage",
       },
     }
@@ -370,7 +411,7 @@ it("counts eligible documents across every page, including individually managed 
     {
       body: {
         id: delegated.id,
-        collectionId: individualSharingScope,
+        collectionId: otherCollection.id,
         role: "manage",
       },
     }
