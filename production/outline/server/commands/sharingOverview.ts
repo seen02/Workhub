@@ -140,6 +140,9 @@ export async function getDocumentSharingTotals(
     isWebPublished(publications.get(id))
   ).length;
 
+  const roles = Object.keys(rolePermissions) as SharingRole[];
+  const rolesByCollection = new Map<string, SharingRole[]>();
+
   // Chunk the membership queries to bound the size of the hydrated grants.
   const batchSize = 200;
   for (let offset = 0; offset < inspectable.length; offset += batchSize) {
@@ -148,9 +151,29 @@ export async function getDocumentSharingTotals(
       inspectable.slice(offset, offset + batchSize)
     );
     for (const grant of grants.values()) {
-      const { counts } = evaluateDocumentMembers(grant, users);
-      for (const role of Object.keys(rolePermissions) as SharingRole[]) {
-        totals[role] += Number(counts[role] > 0);
+      const { document, collection } = grant;
+      // Active published documents without direct or inherited grants use
+      // only their collection's permissions.
+      const collectionId =
+        document.isActive &&
+        !document.isDraft &&
+        !document.memberships.length &&
+        !document.groupMemberships.length
+          ? collection?.id
+          : undefined;
+      let presentRoles = collectionId
+        ? rolesByCollection.get(collectionId)
+        : undefined;
+
+      if (!presentRoles) {
+        const { counts } = evaluateDocumentMembers(grant, users, "presence");
+        presentRoles = roles.filter((role) => counts[role] > 0);
+        if (collectionId) {
+          rolesByCollection.set(collectionId, presentRoles);
+        }
+      }
+      for (const role of presentRoles) {
+        totals[role]++;
       }
     }
   }
@@ -843,6 +866,7 @@ async function loadGrants(actor: User, documents: Document[]) {
         "createdById",
         "publishedAt",
         "archivedAt",
+        "deletedAt",
         "collectionId",
       ],
     }),
@@ -902,7 +926,7 @@ function indexMemberships(target: Memberships) {
 function evaluateDocumentMembers(
   grants: Grants,
   users: User[],
-  page?: RosterPage
+  options?: RosterPage | "presence"
 ) {
   const { document, collection, documentMembers, collectionMembers } = grants;
 
@@ -934,7 +958,7 @@ function evaluateDocumentMembers(
           : "view";
     },
     (user, role) => getSource(user, policyDocument, role),
-    page
+    options
   );
 }
 
@@ -980,8 +1004,9 @@ function evaluateMembers(
   users: User[],
   getRole: (user: User) => SharingRole | null,
   describe: (user: User, role: SharingRole) => MemberSource,
-  page?: RosterPage
+  options?: RosterPage | "presence"
 ) {
+  const page = options === "presence" ? undefined : options;
   const counts = { manage: 0, edit: 0, view: 0 };
   const members: SharingOverviewMember[] = [];
   for (const user of users) {
@@ -990,6 +1015,9 @@ function evaluateMembers(
       continue;
     }
     const position = counts[role]++;
+    if (options === "presence" && counts.manage && counts.edit && counts.view) {
+      break;
+    }
     if (
       role === page?.role &&
       position >= page.offset &&

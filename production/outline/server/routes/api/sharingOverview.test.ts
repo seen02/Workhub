@@ -425,6 +425,117 @@ it("counts eligible documents across every page, including documents in collecti
   });
 });
 
+it("counts shared collection permissions while keeping document grants, drafts, and web publication distinct", async () => {
+  const team = await buildTeam({ sharing: true });
+  const admin = await buildAdmin({ teamId: team.id });
+  const owner = await buildUser({ teamId: team.id, suspendedAt: new Date() });
+  const editor = await buildUser({ teamId: team.id });
+  const viewer = await buildViewer({ teamId: team.id });
+  const collection = await buildCollection({
+    teamId: team.id,
+    userId: owner.id,
+    permission: null,
+    sharing: true,
+  });
+  await UserMembership.create({
+    collectionId: collection.id,
+    userId: editor.id,
+    createdById: owner.id,
+    permission: CollectionPermission.ReadWrite,
+  });
+  const documentOptions = {
+    teamId: team.id,
+    userId: editor.id,
+    collectionId: collection.id,
+  };
+  const published = await buildDocument(documentOptions);
+  const ordinary = await buildDocument(documentOptions);
+  const parent = await buildDocument(documentOptions);
+  const child = await buildDocument({
+    ...documentOptions,
+    parentDocumentId: parent.id,
+  });
+  await buildDraftDocument(documentOptions);
+
+  await buildShare({
+    teamId: team.id,
+    userId: editor.id,
+    documentId: published.id,
+    published: true,
+  });
+  await UserMembership.create({
+    documentId: parent.id,
+    userId: editor.id,
+    permission: DocumentPermission.Admin,
+    createdById: editor.id,
+  });
+  const group = await buildGroup({ teamId: team.id, userId: editor.id });
+  await buildGroupUser({
+    groupId: group.id,
+    userId: viewer.id,
+    teamId: team.id,
+  });
+  await GroupMembership.create({
+    documentId: parent.id,
+    groupId: group.id,
+    permission: DocumentPermission.Read,
+    createdById: editor.id,
+  });
+
+  const other = await buildCollection({
+    teamId: team.id,
+    userId: editor.id,
+    permission: CollectionPermission.Read,
+  });
+  await buildDocument({ ...documentOptions, collectionId: other.id });
+  const selected = await server.post("/api/documents.sharingTotals", admin, {
+    body: { collectionId: collection.id },
+  });
+  expect(selected.status).toBe(200);
+  expect((await selected.json()).data).toMatchObject({
+    published: 1,
+    manage: 3,
+    edit: 2,
+    view: 2,
+  });
+  const all = await server.post("/api/documents.sharingTotals", admin, {
+    body: {},
+  });
+  expect(all.status).toBe(200);
+  expect((await all.json()).data).toMatchObject({
+    published: 1,
+    manage: 4,
+    edit: 2,
+    view: 3,
+  });
+
+  const inherited = await server.post("/api/documents.sharingMembers", admin, {
+    body: { id: child.id, collectionId: collection.id, role: "view" },
+  });
+  expect(inherited.status).toBe(200);
+  expect(await inherited.json()).toMatchObject({
+    data: [{ id: viewer.id, source: "parent", groupName: group.name }],
+    total: 1,
+  });
+
+  await UserMembership.create({
+    documentId: ordinary.id,
+    userId: viewer.id,
+    permission: DocumentPermission.Read,
+    createdById: editor.id,
+  });
+  const updated = await server.post("/api/documents.sharingTotals", admin, {
+    body: { collectionId: collection.id },
+  });
+  expect(updated.status).toBe(200);
+  expect((await updated.json()).data).toMatchObject({
+    published: 1,
+    manage: 3,
+    edit: 2,
+    view: 3,
+  });
+});
+
 it("keeps parent and child context when the collection list is paged or filtered", async () => {
   const team = await buildTeam({ sharing: true });
   const actor = await buildUser({ teamId: team.id });
